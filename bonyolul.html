@@ -1,0 +1,398 @@
+<!doctype html>
+<html lang="hu">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Galactic Defender</title>
+<style>
+  :root{--bg:#070912;--panel:#0b1220;--accent:#60a5fa;--muted:#9ca3af;--good:#7ee7ff}
+  *{box-sizing:border-box}
+  html,body{height:100%;margin:0;font-family:Inter,system-ui,Segoe UI,Roboto,Arial;background:linear-gradient(180deg,#021021,#071227);color:#e6eef8}
+  .wrap{max-width:1100px;margin:18px auto;padding:16px;border-radius:12px;background:linear-gradient(180deg,rgba(255,255,255,0.02),rgba(255,255,255,0.01));box-shadow:0 8px 30px rgba(0,0,0,0.6)}
+  header{display:flex;align-items:center;gap:12px}
+  h1{margin:0;font-size:18px}
+  .meta{color:var(--muted);font-size:13px}
+  #game{width:100%;height:640px;display:block;background:radial-gradient(circle at 20% 10%, rgba(96,165,250,0.05), transparent 10%), linear-gradient(180deg,#001427,#011427);border-radius:8px}
+  .controls{display:flex;gap:8px;align-items:center;margin-top:10px}
+  .panel{background:rgba(255,255,255,0.02);padding:10px;border-radius:8px;font-size:14px}
+  button{background:var(--accent);border:0;padding:8px 12px;border-radius:8px;color:#04263a;font-weight:700;cursor:pointer}
+  .small{font-size:13px;color:var(--muted)}
+  .flex{display:flex;gap:8px}
+  .skill-btn{background:transparent;border:1px solid rgba(255,255,255,0.06);padding:8px 10px;border-radius:8px;color:var(--muted);cursor:pointer}
+  .skill-panel{position:fixed;right:24px;top:80px;width:420px;height:520px;background:rgba(2,6,23,0.92);border-radius:10px;padding:14px;box-shadow:0 12px 40px rgba(0,0,0,0.6);display:flex;flex-direction:column}
+  .skill-canvas{flex:1;border-radius:6px;background:linear-gradient(180deg,rgba(255,255,255,0.02),transparent)}
+  .skill-footer{display:flex;gap:8px;align-items:center;margin-top:8px}
+  .node{cursor:pointer}
+  .muted{color:var(--muted)}
+  .hud-skill{display:inline-block;padding:6px 8px;border-radius:8px;background:rgba(255,255,255,0.03);margin-left:6px}
+  .mana-bar{height:8px;background:rgba(255,255,255,0.07);border-radius:6px;overflow:hidden;width:140px}
+  .mana-fill{height:100%;background:linear-gradient(90deg,#60a5fa,#7ee7ff);width:0%}
+  @media(max-width:900px){ .skill-panel{position:static;width:auto;height:340px;margin-top:12px} }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <h1>Galactic Defender</h1>
+      <div class="meta">Top-down wave shooter + skill tree + active skills. Mozgás: WASD / nyilak, célozás: egér/tap. Bolt és Skill Tree külön menü.</div>
+    </header>
+
+    <canvas id="game"></canvas>
+
+    <div class="controls">
+      <div class="panel">Pont: <strong id="score">0</strong> &nbsp; Hullám: <strong id="wave">0</strong> &nbsp; Élet: <strong id="lives">3</strong></div>
+      <div class="panel small">Fegyver: <span id="weapon">Puska</span></div>
+      <div style="margin-left:auto" class="flex">
+        <button id="startBtn">Start / Újra</button>
+        <button id="shopBtn">Bolt (köztes szünet)</button>
+        <button id="openSkills" class="skill-btn">Skill Tree</button>
+      </div>
+    </div>
+
+    <footer style="margin-top:10px;color:var(--muted);font-size:13px">Új: Bossok 10 hullámonként, skill-dobások és aktív skillek (1/2/3). Mana és cooldown megakadályozza a spamelést.</footer>
+  </div>
+
+  <!-- Skill panel (overlay) -->
+  <div id="skillPanel" class="skill-panel" style="display:none">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+      <div style="font-weight:700">Skill Tree</div>
+      <div class="muted">Coins: <span id="skillCoins">0</span></div>
+    </div>
+    <canvas id="skillCanvas" class="skill-canvas" width="400" height="380"></canvas>
+    <div class="skill-footer">
+      <div class="muted">Klikkelj egy node-ra a fejlesztéshez (költség: node-on látható)</div>
+      <button id="closeSkills" style="margin-left:auto">Bezár</button>
+    </div>
+  </div>
+
+<script>
+(() => {
+  // --- canvas setup ---
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  function resize(){
+    const ratio = window.devicePixelRatio || 1;
+    canvas.width = Math.floor(canvas.clientWidth * ratio);
+    canvas.height = Math.floor(canvas.clientHeight * ratio || 640*ratio);
+    ctx.setTransform(ratio,0,0,ratio,0,0);
+  }
+  canvas.style.height = '640px'; canvas.style.width = '100%'; resize(); window.addEventListener('resize', resize);
+
+  // UI
+  const scoreEl = document.getElementById('score');
+  const waveEl = document.getElementById('wave');
+  const livesEl = document.getElementById('lives');
+  const weaponEl = document.getElementById('weapon');
+  const startBtn = document.getElementById('startBtn');
+  const shopBtn = document.getElementById('shopBtn');
+  const openSkills = document.getElementById('openSkills');
+  const skillPanel = document.getElementById('skillPanel');
+  const skillCanvas = document.getElementById('skillCanvas');
+  const skillCtx = skillCanvas.getContext('2d');
+  const skillCoinsEl = document.getElementById('skillCoins');
+
+  // Game state
+  let running = false, paused = false, inShop = false;
+  let lastTs = 0;
+  let score = 0, best = Number(localStorage.getItem('galactic_best')||0);
+  let wave = 0;
+  const player = {x:400,y:300,r:16,speed:200,lives:3,invuln:0,weapon:'gun',shots:[],cooldown:0,coins:0,shield:0};
+  const keys = {}; let mouse = {x:0,y:0,down:false};
+  let enemies = []; let powerups = [];
+
+  // Active skills & mana
+  const skillsActive = {
+    1: {id:1,name:'Heal',charges:0,cost:18,cooldown:10,last: -999,desc:'Azonnali +2 élet'},
+    2: {id:2,name:'Blast',charges:0,cost:22,cooldown:12,last: -999,desc:'Területi sebzés a kurzornál'},
+    3: {id:3,name:'Double',charges:0,cost:38,cooldown:30,last: -999,duration:15,desc:'Dupla sebzés 15s'}
+  };
+  player.mana = 100; player.maxMana = 100; player.manaRegen = 8; // /s
+  let buffDoubleUntil = 0;
+
+  // --- Skill tree data (unchanged structure) ---
+  const defaultSkills = {
+    'o1': {x:80,y:80,title:'+Több Sebzés I',cost:10, bought:false,prereq:[],apply:()=>{ damageMult*=1.15 }},
+    'o2': {x:160,y:80,title:'+Tűzgyorsaság',cost:15, bought:false,prereq:['o1'],apply:()=>{ cooldownMult*=0.85 }},
+    'o3': {x:240,y:80,title:'Shotgun Pellet',cost:20,bought:false,prereq:['o2'],apply:()=>{ shotgunPellets+=2 }},
+    'd1': {x:80,y:200,title:'+Élet Max',cost:12,bought:false,prereq:[],apply:()=>{ maxLives+=1; player.lives = Math.min(player.lives,maxLives) }},
+    'd2': {x:160,y:200,title:'Erősebb Pajzs',cost:18,bought:false,prereq:['d1'],apply:()=>{ shieldDur+=1.5 }},
+    'd3': {x:240,y:200,title:'Haunt Immunity',cost:25,bought:false,prereq:['d2'],apply:()=>{ invulnOnHit=true }},
+    'u1': {x:80,y:320,title:'Sebesség +',cost:10,bought:false,prereq:[],apply:()=>{ player.speed+=40 }},
+    'u2': {x:160,y:320,title:'Coin Magnet',cost:16,bought:false,prereq:['u1'],apply:()=>{ coinMagnet=true }},
+    'u3': {x:240,y:320,title:'Powerup Spawn +',cost:22,bought:false,prereq:['u2'],apply:()=>{ powerupChance += 0.08 }},
+  };
+
+  // Effects state
+  let damageMult = 1.0, cooldownMult = 1.0, shotgunPellets = 0;
+  let maxLives = 3, shieldDur = 1.5, invulnOnHit = false;
+  let coinMagnet = false, powerupChance = 0.12;
+
+  // load skills from storage
+  const saved = JSON.parse(localStorage.getItem('galactic_skills')||'null');
+  const skills = JSON.parse(JSON.stringify(defaultSkills));
+  if(saved){ Object.keys(saved).forEach(k=>{ if(skills[k]) skills[k].bought = !!saved[k].bought; }); }
+
+  function saveSkills(){ const tosave = {}; Object.keys(skills).forEach(k=>tosave[k]={bought:skills[k].bought}); localStorage.setItem('galactic_skills', JSON.stringify(tosave)); }
+
+  // apply bought skills on load
+  function applyAllSkills(){
+    damageMult = 1; cooldownMult = 1; shotgunPellets=0; maxLives=3; shieldDur=1.5; invulnOnHit=false; coinMagnet=false; powerupChance=0.12; player.speed=200;
+    Object.keys(skills).forEach(k=>{ if(skills[k].bought) skills[k].apply(); });
+  }
+  applyAllSkills();
+
+  // Helper: draw skill tree
+  function drawSkillTree(){
+    skillCtx.clearRect(0,0,skillCanvas.width,skillCanvas.height);
+    skillCtx.fillStyle = 'rgba(255,255,255,0.02)';
+    skillCtx.fillRect(0,0,skillCanvas.width,skillCanvas.height);
+    skillCtx.strokeStyle = 'rgba(255,255,255,0.06)'; skillCtx.lineWidth = 2;
+    Object.keys(skills).forEach(id=>{
+      const node = skills[id]; (node.prereq||[]).forEach(p=>{ const a = skills[p]; skillCtx.beginPath(); skillCtx.moveTo(a.x+20,a.y+20); skillCtx.lineTo(node.x+20,node.y+20); skillCtx.stroke(); });
+    });
+    Object.keys(skills).forEach(id=>{
+      const n = skills[id]; const cx = n.x+20, cy = n.y+20, r = 18; const enabled = n.prereq.length===0 || n.prereq.every(p=>skills[p].bought);
+      skillCtx.beginPath(); skillCtx.arc(cx,cy,r,0,Math.PI*2);
+      if(n.bought){ skillCtx.fillStyle = 'rgba(120,250,200,0.18)'; skillCtx.fill(); skillCtx.strokeStyle='rgba(120,250,200,0.6)'; skillCtx.lineWidth=2; skillCtx.stroke(); }
+      else if(enabled){ skillCtx.fillStyle='rgba(96,165,250,0.08)'; skillCtx.fill(); skillCtx.strokeStyle='rgba(96,165,250,0.25)'; skillCtx.lineWidth=1.5; skillCtx.stroke(); }
+      else { skillCtx.fillStyle='rgba(255,255,255,0.02)'; skillCtx.fill(); skillCtx.strokeStyle='rgba(255,255,255,0.03)'; skillCtx.lineWidth=1; skillCtx.stroke(); }
+      skillCtx.fillStyle = '#e6f8ff'; skillCtx.font='11px system-ui'; skillCtx.textAlign='center'; skillCtx.fillText(n.title, cx, cy-28);
+      skillCtx.fillStyle = '#fff'; skillCtx.font='12px system-ui'; skillCtx.fillText(n.cost+'¢', cx, cy+4);
+      n._bounds = {x:cx-r,y:cy-r,w:r*2,h:r*2,enabled: enabled};
+    });
+    skillCoinsEl.textContent = player.coins;
+  }
+
+  skillCanvas.addEventListener('click', e=>{
+    const rect = skillCanvas.getBoundingClientRect(); const mx = e.clientX-rect.left; const my = e.clientY-rect.top;
+    Object.keys(skills).forEach(k=>{ const n = skills[k]; if(!n._bounds) return; const b = n._bounds; if(mx>=b.x && mx<=b.x+b.w && my>=b.y && my<=b.y+b.h){ if(n.bought) return; if(!b.enabled) return; if(player.coins < n.cost) return; player.coins -= n.cost; n.bought = true; n.apply(); saveSkills(); applyAllSkills(); drawSkillTree(); } });
+  });
+
+  // --- Game logic ---
+  const AudioCtx = window.AudioContext || window.webkitAudioContext; let audioCtx = null;
+  function beep(freq,time=0.08,type='sine',vol=0.12){ if(!audioCtx) try{ audioCtx = new AudioCtx(); }catch(e){return;} const t = audioCtx.currentTime; const o = audioCtx.createOscillator(); const g = audioCtx.createGain(); o.type=type; o.frequency.value=freq; g.gain.value=vol; o.connect(g); g.connect(audioCtx.destination); o.start(t); o.stop(t+time); }
+  function rand(min,max){ return Math.random()*(max-min)+min }
+
+function spawnWave(n,isBossWave){
+  if(isBossWave){ // spawn a boss and some minions
+    const x = canvas.clientWidth/2;
+    const y = -80;
+    const hp = Math.floor(500 + Math.random() * 250); // 500-750 random
+    enemies.push({x,y,vx:0,vy:20,r:36,spd:20,hp,type:'boss',score:200});
+    
+    // a few strong minions
+    for(let i=0;i<Math.max(2,Math.floor(wave/6));i++){
+      const side = Math.random()*2<1? -1:1;
+      enemies.push({
+        x:canvas.clientWidth/2 + side*(80+i*30),
+        y:-60 + i*20,
+        vx:0,
+        vy:20,
+        r:18,
+        spd:40 + wave*4,
+        hp: Math.floor(50 + Math.random() * 50), // 50-100 random
+        type:'minion',
+        score:15
+      });
+    }
+    return;
+  }
+  
+  for(let i=0;i<n;i++){
+    const side = Math.floor(Math.random()*4);
+    let x,y;
+    if(side===0){ x = -20; y = rand(20,canvas.clientHeight-20);}
+    if(side===1){ x = canvas.clientWidth+20; y = rand(20,canvas.clientHeight-20);}
+    if(side===2){ y = -20; x = rand(20,canvas.clientWidth-20);}
+    if(side===3){ y = canvas.clientHeight+20; x = rand(20,canvas.clientWidth-20);}
+    const hp = Math.floor(50 + Math.random() * 50); // 50-100 random
+    enemies.push({x,y,vx:0,vy:0,r:12+Math.random()*8,spd:30+wave*6,hp,type:'basic',score:5+wave});
+  }
+}
+
+
+function fireBullet(tx,ty){
+  if(player.cooldown>0) return;
+  const angle = Math.atan2(ty-player.y, tx-player.x);
+  let speed = 0;
+  let baseDamage = 0;
+
+  if(player.weapon==='gun'){
+    speed = 420;
+    baseDamage = 10;
+    player.cooldown = 0.14 * cooldownMult;
+  }
+  else if(player.weapon==='shotgun'){
+    speed = 280;
+    baseDamage = 50;
+    player.cooldown = 0.5 * cooldownMult;
+  }
+  else if(player.weapon==='sniper'){ // boltban vehető
+    speed = 300;  // nagyon lassú
+    baseDamage = 50;
+    player.cooldown = 1.5 * cooldownMult;
+  }
+  else if(player.weapon === 'kacsa') {
+        speed = 999999;      // kacsa kicsit lassabb
+        baseDamage = 20;   // erős
+    }
+
+  let dmg = Math.max(1, Math.round(baseDamage * damageMult));
+  if(buffDoubleUntil > performance.now()/1000) dmg = Math.round(dmg*2);
+
+  player.shots.push({x:player.x,y:player.y,vx:Math.cos(angle)*speed,vy:Math.sin(angle)*speed,r:3,dmg});
+  beep(800,0.04,'square',0.08);
+}
+
+  function applyPowerup(p){ if(p.kind==='heal'){ player.lives = Math.min(maxLives, player.lives+1); } if(p.kind==='shield'){ player.shield = Math.max(player.shield, shieldDur); } if(p.kind==='coins'){ player.coins += 5; } if(p.kind && p.kind.startsWith('skill_')){ // skill pickups from bosses
+      if(p.kind==='skill_heal') skillsActive[1].charges += 1;
+      if(p.kind==='skill_blast') skillsActive[2].charges += 1;
+      if(p.kind==='skill_double') skillsActive[3].charges += 1;
+    } }
+
+  function spawnSkillDrops(x,y){ // drop one or more skill pickups
+    const types = ['skill_heal','skill_blast','skill_double'];
+    // drop 1-3 items, weighted to higher skill later waves
+    const count = 1 + Math.floor(Math.random()*2);
+    for(let i=0;i<count;i++){ const t = types[Math.floor(Math.random()*types.length)]; powerups.push({x:x + rand(-30,30), y:y + rand(-30,30), r:10, kind:t, label: t==='skill_heal'? '1' : t==='skill_blast'? '2' : '3' }); }
+  }
+
+  function endGame(){ running = false; inShop = false; if(score > best){ best = score; localStorage.setItem('galactic_best', best);} beep(80,0.4,'sine',0.2); }
+
+  function useSkill(slot){ const s = skillsActive[slot]; const now = performance.now()/1000; if(!s) return; if(s.charges<=0) return; if(now - s.last < s.cooldown) return; if(player.mana < s.cost) return; // need mana
+    // consume
+    s.charges -= 1; s.last = now; player.mana -= s.cost;
+    // effects
+    if(slot===1){ // heal
+      player.lives = Math.min(maxLives, player.lives + 5);
+      beep(900,0.12,'triangle',0.12);
+    }
+    if(slot===2){ // blast at mouse
+      const cx = mouse.x, cy = mouse.y; const radius = 120;
+      for(let i=enemies.length-1;i>=0;i--){ const e = enemies[i]; if(Math.hypot(e.x-cx,e.y-cy) <= radius + e.r){ e.hp -= 500 + Math.floor(wave/4); if(e.hp<=0){ score += e.score; player.coins += Math.floor(e.score/2); if(Math.random() < powerupChance) powerups.push({x:e.x,y:e.y,r:9,kind: Math.random()<0.5 ? 'coins' : 'heal', label: '+'}); enemies.splice(i,1); } } }
+      // visual cue (brief)
+      effects.push({type:'blast',x:cx,y:cy,r:radius,life:0.28}); beep(1100,0.12,'sawtooth',0.14);
+    }
+    if(slot===3){ // double damage buff
+      buffDoubleUntil = (performance.now()/1000) + s.duration;
+      effects.push({type:'double',life:s.duration}); beep(1400,0.12,'square',0.16);
+    }
+  }
+
+  // effects for visuals
+  const effects = [];
+
+  function update(dt){ if(!running || paused || inShop) return; player.cooldown = Math.max(0, player.cooldown - dt); if(player.invuln>0) player.invuln = Math.max(0, player.invuln - dt);
+    // mana regen
+    player.mana = Math.min(player.maxMana, player.mana + player.manaRegen * dt);
+    // movement
+    let vx=0,vy=0; if(keys['ArrowUp']||keys['w']) vy=-1; if(keys['ArrowDown']||keys['s']) vy=1; if(keys['ArrowLeft']||keys['a']) vx=-1; if(keys['ArrowRight']||keys['d']) vx=1; const mag = Math.hypot(vx,vy)||1; player.x += (vx/mag)*player.speed*dt; player.y += (vy/mag)*player.speed*dt; player.x = Math.max(16, Math.min(canvas.clientWidth-16, player.x)); player.y = Math.max(16, Math.min(canvas.clientHeight-16, player.y));
+    // shots
+    for(let i=player.shots.length-1;i>=0;i--){ const s = player.shots[i]; s.x += s.vx*dt; s.y += s.vy*dt; if(s.x< -10 || s.x>canvas.clientWidth+10 || s.y< -10 || s.y>canvas.clientHeight+10) player.shots.splice(i,1); }
+    // enemies
+    for(let i=enemies.length-1;i>=0;i--){ const e = enemies[i]; const ang = Math.atan2(player.y - e.y, player.x - e.x); e.vx = Math.cos(ang)*e.spd; e.vy = Math.sin(ang)*e.spd; e.x += e.vx*dt; e.y += e.vy*dt; for(let j=player.shots.length-1;j>=0;j--){ const s = player.shots[j]; if(Math.hypot(s.x-e.x,s.y-e.y) < e.r + s.r){ e.hp -= s.dmg; player.shots.splice(j,1); beep(1200,0.03,'sine',0.05); if(e.hp<=0){ // on death
+                // if boss -> drop skills
+                if(e.type==='boss'){ spawnSkillDrops(e.x,e.y); // bigger chance for good drops
+                  for(let k=0;k<2;k++) { const t = Math.random(); if(t<0.6) powerups.push({x:e.x+rand(-30,30),y:e.y+rand(-30,30),r:9,kind:'skill_blast',label:'2'}); else powerups.push({x:e.x+rand(-30,30),y:e.y+rand(-30,30),r:9,kind:'skill_double',label:'3'}); }
+                }
+                score += e.score; player.coins += Math.floor(e.score/2); if(Math.random() < powerupChance) powerups.push({x:e.x,y:e.y,r:9,kind: Math.random()<0.5 ? 'coins' : 'heal', label: '+'}); enemies.splice(i,1); break; } } }
+      if(player.invuln<=0 && Math.hypot(player.x-e.x,player.y-e.y) < e.r + player.r){ player.lives -= 1; player.invuln = 1.4; beep(150,0.12,'sawtooth',0.2); if(player.lives<=0) endGame(); }
+    }
+    // spawn next wave
+    if(enemies.length===0){ wave += 1; waveEl.textContent = wave; const isBoss = (wave % 10) === 0; spawnWave(3 + wave + Math.floor(wave/2), isBoss); inShop = true; setTimeout(()=>{ inShop = false; }, 1200); }
+    // powerups pickup
+    for(let i=powerups.length-1;i>=0;i--){ const p = powerups[i]; if(Math.hypot(player.x-p.x,player.y-p.y) < player.r + p.r){ applyPowerup(p); powerups.splice(i,1); beep(900,0.08,'triangle',0.09); } }
+    // coin magnet
+    if(coinMagnet){ for(const p of powerups){ const d = Math.hypot(player.x-p.x,player.y-p.y); if(d<140){ p.x += (player.x-p.x)*0.06; p.y += (player.y-p.y)*0.06; } } }
+    // effects life
+    for(let i=effects.length-1;i>=0;i--){ effects[i].life -= dt; if(effects[i].life <= 0) effects.splice(i,1); }
+    scoreEl.textContent = score; livesEl.textContent = player.lives; weaponEl.textContent = player.weapon==='gun'? 'Puska' : 'Sörétesselöltő'; skillCoinsEl.textContent = player.coins;
+  }
+
+  function draw(){ const w = canvas.clientWidth, h = canvas.clientHeight; ctx.clearRect(0,0,w,h);
+    // stars
+    for(let i=0;i<60;i++){ const x = (i*73)%w; const y = (i*23 + (Date.now()/30|0))%h; ctx.fillStyle = 'rgba(255,255,255,0.03)'; ctx.fillRect(x,y,1,1); }
+    // powerups
+    for(const p of powerups){ ctx.beginPath(); ctx.arc(p.x,p.y,p.r,0,Math.PI*2); ctx.fillStyle = p.kind==='heal'? 'rgba(120,250,180,0.9)' : p.kind.startsWith('skill_') ? 'rgba(200,180,255,0.95)' : 'rgba(250,220,120,0.95)'; ctx.fill(); ctx.font='12px system-ui'; ctx.fillStyle='rgba(0,0,0,0.7)'; ctx.textAlign='center'; ctx.fillText(p.label,p.x,p.y+4); }
+    // shots
+    ctx.fillStyle = '#fff'; for(const s of player.shots){ ctx.beginPath(); ctx.arc(s.x,s.y,s.r,0,Math.PI*2); ctx.fill(); }
+    // player
+    ctx.save(); ctx.translate(player.x,player.y); if(player.invuln>0){ ctx.beginPath(); ctx.arc(0,0,player.r+6,0,Math.PI*2); ctx.strokeStyle='rgba(255,255,255,0.18)'; ctx.lineWidth=4; ctx.stroke(); } ctx.fillStyle = '#7ee7ff'; ctx.beginPath(); ctx.moveTo(-12,12); ctx.lineTo(16,0); ctx.lineTo(-12,-12); ctx.closePath(); ctx.fill(); ctx.restore();
+    // enemies
+    for(const e of enemies){ ctx.beginPath(); ctx.arc(e.x,e.y,e.r,0,Math.PI*2); ctx.fillStyle = e.type==='boss'? '#ff6b6b' : '#ff9a9a'; ctx.fill(); ctx.fillStyle='rgba(0,0,0,0.6)'; ctx.font='10px system-ui'; ctx.textAlign='center'; ctx.fillText('HP:'+e.hp,e.x,e.y+4); }
+    // effects
+    for(const fx of effects){ if(fx.type==='blast'){ ctx.beginPath(); ctx.arc(fx.x,fx.y,fx.r * (1 - fx.life/0.28),0,Math.PI*2); ctx.strokeStyle='rgba(255,160,80,0.6)'; ctx.lineWidth=4; ctx.stroke(); } if(fx.type==='double'){ ctx.fillStyle='rgba(255,240,120,0.06)'; ctx.fillRect(20,60,200,8); } }
+
+    // HUD
+    ctx.fillStyle='rgba(0,0,0,0.22)'; ctx.fillRect(10,10,360,64);
+    ctx.fillStyle='#cfeff9'; ctx.font='14px system-ui'; ctx.textAlign='left'; ctx.fillText('Pont: '+score + '  Legjobb: ' + best + '  Coins: '+player.coins, 20, 34);
+    // mana bar
+    ctx.fillStyle='rgba(255,255,255,0.06)'; ctx.fillRect(20,38,140,10); ctx.fillStyle='#60a5fa'; const manaW = Math.floor((player.mana/player.maxMana)*140); ctx.fillRect(20,38,manaW,10); ctx.fillStyle='rgba(255,255,255,0.6)'; ctx.font='11px system-ui'; ctx.fillText('Mana: '+Math.floor(player.mana), 170, 47);
+
+    // skill HUD (1/2/3)
+    const sx = 240; let sy = 30; Object.keys(skillsActive).forEach(k=>{ const s = skillsActive[k]; ctx.fillStyle='rgba(255,255,255,0.03)'; ctx.fillRect(sx,sy,120,28); ctx.fillStyle='#fff'; ctx.font='12px system-ui'; ctx.textAlign='left'; ctx.fillText(k + ': ' + s.name + ' x' + s.charges, sx+8, sy+18); // cooldown indicator
+      const now = performance.now()/1000; const cdLeft = Math.max(0, Math.ceil((s.cooldown - (now - s.last))*10)/10); ctx.fillStyle='rgba(255,255,255,0.4)'; ctx.font='10px system-ui'; ctx.fillText('CD:'+ (cdLeft>0? cdLeft+'s':'ready') + '  Mana:' + s.cost, sx+8, sy+28); sy += 36; });
+
+    if(!running){ ctx.fillStyle='rgba(2,6,23,0.7)'; ctx.fillRect(w/2-180,h/2-80,360,160); ctx.fillStyle='#e6f8ff'; ctx.textAlign='center'; ctx.font='22px system-ui'; ctx.fillText('Játék vége — Start gombbal újra', w/2, h/2-8); }
+    if(inShop){ ctx.fillStyle='rgba(4,8,20,0.86)'; ctx.fillRect(40,40,w-80,h-80); ctx.fillStyle='#fff'; ctx.textAlign='left'; ctx.font='20px system-ui'; ctx.fillText('Bolt — válassz (gombokkal)', 80,90); ctx.font='16px system-ui'; ctx.fillStyle='#cfeff9'; ctx.fillText('1) Élet +1 (10 coin)', 80,130); ctx.fillText('2) Fegyver csere (20 coin)', 80,160); ctx.fillText('3) Pajzs (15 coin)', 80,190); }
+  }
+
+  function loop(ts){ if(!lastTs) lastTs = ts; const dt = Math.min((ts-lastTs)/1000, 0.05); lastTs = ts; update(dt); draw(); requestAnimationFrame(loop); }
+
+  // input
+  window.addEventListener('keydown', e=>{ keys[e.key]=true; if(e.key==='p'||e.key==='P') paused=!paused; if(inShop){ if(e.key==='1') buy('life'); if(e.key==='2') buy('weapon'); if(e.key==='3') buy('shield'); }
+    // active skill keys
+    if(e.key==='1'){ useSkill(1); }
+    if(e.key==='2'){ useSkill(2); }
+    if(e.key==='3'){ useSkill(3); }
+  });
+  window.addEventListener('keyup', e=>{ keys[e.key]=false; });
+  canvas.addEventListener('mousemove', e=>{ const rect = canvas.getBoundingClientRect(); mouse.x = (e.clientX-rect.left); mouse.y = (e.clientY-rect.top); });
+  canvas.addEventListener('mousedown', e=>{ mouse.down=true; fireBullet(mouse.x,mouse.y); });
+  canvas.addEventListener('mouseup', e=>{ mouse.down=false; });
+  canvas.addEventListener('touchstart', e=>{ e.preventDefault(); const t=e.touches[0]; const rect=canvas.getBoundingClientRect(); mouse.x=t.clientX-rect.left; mouse.y=t.clientY-rect.top; mouse.down=true; fireBullet(mouse.x,mouse.y); },{passive:false});
+  canvas.addEventListener('touchmove', e=>{ const t=e.touches[0]; const rect=canvas.getBoundingClientRect(); mouse.x=t.clientX-rect.left; mouse.y=t.clientY-rect.top; });
+  canvas.addEventListener('touchend', e=>{ mouse.down=false; });
+
+ function buy(item){
+  if(item==='life' && player.coins>=10){
+    player.coins-=10; player.lives=Math.min(maxLives, player.lives+1);
+  }
+  if(item==='weapon' && player.coins>=20){
+    player.coins-=20;
+    // Boltban választható fegyverek: gun → shotgun, sniper
+    if(player.weapon==='gun') player.weapon='shotgun';
+    else if(player.weapon==='shotgun') player.weapon='sniper';
+    else player.weapon='gun';
+  }
+  if(item==='shield' && player.coins>=15){
+    player.coins-=15; player.shield = Math.max(player.shield, shieldDur);
+  }
+}
+
+
+  // Buttons
+  startBtn.addEventListener('click', ()=>{ if(running){ resetGame(); } else { startGame(); } }); shopBtn.addEventListener('click', ()=>{ inShop=!inShop; });
+  openSkills.addEventListener('click', ()=>{ skillPanel.style.display = skillPanel.style.display==='none'? 'flex' : 'none'; drawSkillTree(); }); document.getElementById('closeSkills').addEventListener('click', ()=>{ skillPanel.style.display='none'; });
+
+  function startGame(){ running=true; score=0; wave=0; player.lives=3; player.x=canvas.clientWidth/2; player.y=canvas.clientHeight/2; enemies=[]; powerups=[]; player.coins=0; player.mana = player.maxMana; lastTs=0; waveEl.textContent=wave; scoreEl.textContent=score; livesEl.textContent=player.lives; requestAnimationFrame(loop); }
+  function resetGame(){ score=0; wave=0; player.lives=3; enemies=[]; powerups=[]; player.coins=0; player.mana = player.maxMana; }
+
+  // initial draw
+  draw(); drawSkillTree();
+})();
+
+window.addEventListener('keydown', e=>{
+  if(e.key==='k'){ // pl. k gomb aktiválja a promptot
+    const p = prompt("Írd be a titkos kódot:");
+    if(p && p.toLowerCase()==='kacsa'){
+      player.weapon = 'kacsa';
+      alert("Megkaptad a titkos fegyvert: Kacsa!");
+    }
+  }
+});
+
+
+</script>
+</body>
+</html>
